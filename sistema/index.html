@@ -291,6 +291,7 @@
   .grid .hint{ margin-top:3px; }
   @media (max-width:1150px){ .grid{ grid-template-columns:repeat(3, minmax(0,1fr)); } }
   @media (max-width:820px){ .grid{ grid-template-columns:repeat(2, minmax(0,1fr)); } }
+  @media (max-width:820px){ .grid .field[style*="span 3"]{ grid-column:1 / -1 !important; } }
   @media (max-width:700px){ .grid{ grid-template-columns:1fr; } }
   .cierres-par{ display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:32px; }
   .cierres-col{ min-width:0; }
@@ -421,6 +422,7 @@
     <div class="tab active" data-view="ventas">Registrar venta</div>
     <div class="tab" data-view="comprobantes">Registrar comprobante</div>
     <div class="tab" data-view="poraplicar">Por aplicar<span class="badge-tab" id="pa-badge"></span></div>
+    <div class="tab" data-view="bandeja">Bandeja</div>
     <span class="tab-sep"></span>
     <div class="tab" data-view="cartera">Consultar cartera</div>
     <div class="tab" data-view="clientes">Clientes</div>
@@ -1293,6 +1295,63 @@
       </div>
     </section>
 
+    <!-- ---------- BANDEJA (lectura de fotos de WhatsApp) ---------- -->
+    <section class="view" id="view-bandeja">
+      <div class="panel">
+        <h2>Bandeja de comprobantes</h2>
+        <div class="hint" style="margin-bottom:12px;">Pagos leídos de las fotos del grupo de WhatsApp. Aquí <strong>no se registra nada solo</strong>: cada pago espera a que lo confirmes. "Usar" lo lleva a Registrar comprobante con los datos ya puestos; si el sistema ya tiene un pago igual, te lo avisa para no duplicar.</div>
+        <div class="filters">
+          <div class="field grow">
+            <label>Cargar lectura nueva (archivo .json)</label>
+            <input type="file" id="ban-archivo" accept=".json,application/json">
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button type="button" class="btn-submit" id="ban-cargar" style="padding:10px 20px;">Cargar a la bandeja</button>
+          </div>
+        </div>
+        <div class="msg" id="ban-msg"></div>
+        <div class="totals-strip">
+          <div class="total-card accent"><div class="label">Por revisar</div><div class="value" id="ban-n-pend">0</div></div>
+          <div class="total-card"><div class="label">Valor por revisar</div><div class="value" id="ban-v-pend">$0</div></div>
+          <div class="total-card"><div class="label">Ya en el sistema</div><div class="value" id="ban-n-dup">0</div></div>
+          <div class="total-card"><div class="label">Registrados / descartados</div><div class="value" id="ban-n-fin">0</div></div>
+          <div class="total-card"><div class="label">Última foto cargada</div><div class="value" id="ban-ultima" style="font-size:13px;">—</div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="filters">
+          <div class="field">
+            <label>Estado</label>
+            <select id="ban-estado">
+              <option value="pendiente">Por revisar</option>
+              <option value="registrado">Registrados</option>
+              <option value="descartado">Descartados</option>
+              <option value="">Todos</option>
+            </select>
+          </div>
+          <div class="field grow">
+            <label>Buscar (cliente, factura, referencia, foto)</label>
+            <input type="text" id="ban-buscar" placeholder="Escribe para filtrar..." autocomplete="off">
+          </div>
+          <div class="field">
+            <label style="display:flex; gap:6px; align-items:center; padding:10px 0; text-transform:none; letter-spacing:0; font-weight:400;"><input type="checkbox" id="ban-alerta"> Solo con alerta</label>
+          </div>
+          <div class="field">
+            <label>&nbsp;</label>
+            <button type="button" class="btn-submit" id="ban-auto" style="padding:10px 16px;background:var(--steel-800);" title="Marca como registrados los pagos que coinciden con un comprobante del sistema (mismo valor, fecha cercana y misma factura)">Marcar coincidencias seguras</button>
+          </div>
+        </div>
+        <div class="hint" id="ban-hint" style="margin:-4px 0 8px;"></div>
+        <div class="table-wrap">
+          <table id="ban-tabla">
+            <thead><tr><th>Fecha pago</th><th class="num">Valor</th><th>Banco</th><th>Factura</th><th>Cliente</th><th>Asesor</th><th>Referencia</th><th>Foto</th><th>Alertas</th><th></th></tr></thead>
+            <tbody><tr><td colspan="10" class="empty-state">Cargando...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- ---------- POR APLICAR ---------- -->
     <section class="view" id="view-poraplicar">
       <div class="panel">
@@ -1496,7 +1555,7 @@
                 <option>Pendiente</option>
               </select>
             </div>
-            <div class="field full">
+            <div class="field" style="grid-column: span 3;">
               <label>Observaciones</label>
               <input type="text" id="ge-observaciones">
             </div>
@@ -1846,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v48";
+const APP_VERSION = "v50";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -2054,6 +2113,7 @@ document.querySelectorAll(".tab").forEach(tab => {
     if(tab.dataset.view === "ventas") cargarHistorialVentas();
     if(tab.dataset.view === "comprobantes") cargarHistorialComprobantes();
     if(tab.dataset.view === "poraplicar") cargarBolsa();
+    if(tab.dataset.view === "bandeja") cargarBandeja();
     if(tab.dataset.view === "clientes") cargarClientes();
     if(tab.dataset.view === "gastos") cargarHistorialGastos();
     if(tab.dataset.view === "dashboard") cargarDashboard();
@@ -6173,6 +6233,212 @@ document.getElementById("form-pa").addEventListener("submit", async e => {
   msg.className = "hint lookup-ok";
   cargarHistorialComprobantes();
 });
+/* ============================================================
+   BANDEJA DE COMPROBANTES (SQL v33): pagos leídos de las fotos de WhatsApp, a la espera de confirmación.
+   No crea comprobantes: "Usar" precarga Registrar comprobante y el usuario guarda como siempre.
+   ============================================================ */
+let BANDEJA = [];
+let BAN_COMPS = [];
+const banDigitos = t => String(t || "").replace(/\D/g, "").replace(/^0+/, "");
+const banDias = (a, b) => Math.abs(Math.round((new Date(a + "T00:00:00") - new Date(b + "T00:00:00")) / 86400000));
+/* Busca en los comprobantes del sistema pagos que se parecen a un pago de la bandeja:
+   mismo valor (del pago o del comprobante completo) y fecha a no más de 3 días. "fuerte" = además la misma factura. */
+function banBuscarCoincidencias(item, comps){
+  const v = Number(item.valor);
+  if(!(v > 0) || !item.fecha_pago) return [];
+  const fac = banDigitos(item.n_factura_ref);
+  return comps.filter(c => c.fecha_pago && banDias(c.fecha_pago, item.fecha_pago) <= 3
+      && [c.valor_pagado, c.valor_total_comprobante].some(x => Math.abs(Number(x) - v) <= 0.5))
+    .map(c => ({ c, fuerte: !!fac && banDigitos(c.n_factura_ref) === fac }))
+    .sort((a, b) => (b.fuerte - a.fuerte) || (banDias(a.c.fecha_pago, item.fecha_pago) - banDias(b.c.fecha_pago, item.fecha_pago)));
+}
+function banAlertas(r){
+  const a = [];
+  const co = r.coincidencias || [];
+  if(r.estado === "pendiente"){
+    const f = co.find(x => x.fuerte);
+    if(f) a.push({ clase: "badge-pag", texto: `Ya está en el sistema (#${f.c.id})`, fuerte: true });
+    else if(co.length) a.push({ clase: "badge-pend", texto: `Posible duplicado (#${co[0].c.id}${co.length > 1 ? " +" + (co.length - 1) : ""})`, fuerte: false });
+  }
+  if(r.estado === "pendiente" && !r.n_factura_ref) a.push({ clase: "badge-pend", texto: "Sin factura" });
+  if(r.confianza && r.confianza !== "alta") a.push({ clase: "badge-pend", texto: "Lectura " + r.confianza });
+  if(r.estado === "pendiente" && !r.fecha_pago) a.push({ clase: "badge-pend", texto: "Sin fecha" });
+  return a;
+}
+async function cargarBandeja(){
+  const tb = document.querySelector("#ban-tabla tbody");
+  const { data, error } = await traerFilas(() => sb.from("bandeja_comprobantes").select("*").order("fecha_pago", { ascending: false, nullsFirst: false }).order("archivo").order("item").order("id"), 3000);
+  if(error){
+    tb.innerHTML = `<tr><td colspan="10" class="empty-state">${/bandeja_comprobantes|schema cache|does not exist/i.test(error.message || "") ? "Falta el parche v33 en la base de datos: avisa a quien administra el sistema." : "Error al cargar: " + escapar(error.message)}</td></tr>`;
+    return;
+  }
+  BANDEJA = data || [];
+  const pend = BANDEJA.filter(r => r.estado === "pendiente" && r.fecha_pago);
+  BAN_COMPS = [];
+  if(pend.length){
+    const fechas = pend.map(r => r.fecha_pago).sort();
+    const d0 = new Date(fechas[0] + "T00:00:00"); d0.setDate(d0.getDate() - 3);
+    const d1 = new Date(fechas[fechas.length - 1] + "T00:00:00"); d1.setDate(d1.getDate() + 3);
+    const { data: cs } = await traerFilas(() => sb.from("comprobantes").select("id,fecha_pago,valor_pagado,valor_total_comprobante,n_factura_ref,banco,cliente")
+      .gte("fecha_pago", d0.toLocaleDateString("en-CA")).lte("fecha_pago", d1.toLocaleDateString("en-CA")).gt("valor_pagado", 0).order("id"), 5000);
+    BAN_COMPS = cs || [];
+  }
+  BANDEJA.forEach(r => { r.coincidencias = r.estado === "pendiente" ? banBuscarCoincidencias(r, BAN_COMPS) : []; });
+  pintarBandeja();
+}
+function pintarBandeja(){
+  const tb = document.querySelector("#ban-tabla tbody");
+  const estado = document.getElementById("ban-estado").value;
+  const texto = (document.getElementById("ban-buscar").value || "").trim().toLowerCase();
+  const soloAlerta = document.getElementById("ban-alerta").checked;
+  // tarjetas de resumen (sobre todo lo cargado, no sobre el filtro)
+  const pend = BANDEJA.filter(r => r.estado === "pendiente" && r.tipo === "pago");
+  document.getElementById("ban-n-pend").textContent = pend.length;
+  document.getElementById("ban-v-pend").textContent = fmtCOP(pend.reduce((s, r) => s + (Number(r.valor) || 0), 0));
+  document.getElementById("ban-n-dup").textContent = pend.filter(r => (r.coincidencias || []).length).length;
+  document.getElementById("ban-n-fin").textContent = BANDEJA.filter(r => r.estado !== "pendiente").length;
+  const ult = BANDEJA.map(r => r.archivo).sort().pop();
+  document.getElementById("ban-ultima").textContent = ult || "—";
+  const filas = BANDEJA.filter(r => (!estado || r.estado === estado)
+    && (!texto || [r.cliente, r.n_factura_ref, r.referencia, r.archivo, r.concepto, r.asesor].some(v => String(v || "").toLowerCase().includes(texto)))
+    && (!soloAlerta || banAlertas(r).length));
+  document.getElementById("ban-hint").textContent = `${filas.length} de ${BANDEJA.length} registros`;
+  if(!filas.length){ tb.innerHTML = `<tr><td colspan="10" class="empty-state">${BANDEJA.length ? "No hay registros con ese filtro." : "La bandeja está vacía. Carga una lectura nueva con el botón de arriba."}</td></tr>`; return; }
+  tb.innerHTML = filas.map(r => {
+    const al = banAlertas(r).map(a => `<span class="badge ${a.clase}" style="margin:0 4px 4px 0;">${escapar(a.texto)}</span>`).join("");
+    const det = [r.nota, r.motivo, r.concepto].filter(Boolean).map(escapar).join(" · ");
+    let acc = "";
+    if(r.estado === "pendiente"){
+      acc = `<button type="button" class="btn-submit" style="padding:5px 12px;font-size:11px;" onclick="usarDeBandeja(${r.id})">Usar</button>
+             <button type="button" class="btn-submit" style="padding:5px 12px;font-size:11px;" onclick="marcarBandeja(${r.id},'registrado')">Ya registrado</button>
+             <button type="button" class="btn-submit" style="padding:5px 12px;font-size:11px;" onclick="marcarBandeja(${r.id},'descartado')">Descartar</button>`;
+    } else {
+      acc = `<span class="badge ${r.estado === "registrado" ? "badge-pag" : "badge-pend"}">${r.estado === "registrado" ? "Registrado" : "Descartado"}</span>
+             <button type="button" class="btn-submit" style="padding:5px 12px;font-size:11px;" onclick="marcarBandeja(${r.id},'pendiente')">Reabrir</button>`;
+    }
+    return `<tr${r.estado !== "pendiente" ? ' class="gasto-anulado"' : ""}>
+      <td>${r.fecha_pago ? escapar(r.fecha_pago) : "—"}</td>
+      <td class="num">${r.valor != null ? fmtCOP(r.valor) : "—"}</td>
+      <td>${escapar(etiquetaBanco(r.banco))}</td>
+      <td>${escapar(r.n_factura_ref || "—")}</td>
+      <td>${escapar(r.cliente || "—")}${det ? `<div class="hint">${det}</div>` : ""}</td>
+      <td>${escapar(r.asesor || "—")}</td>
+      <td class="mono">${escapar(r.referencia || "—")}</td>
+      <td class="hint">${escapar(r.archivo)}${r.item > 1 ? " (" + r.item + ")" : ""}<br>${escapar(r.hora_mensaje || "")}</td>
+      <td>${al || "—"}</td>
+      <td style="white-space:nowrap;">${acc}</td></tr>`;
+  }).join("");
+}
+async function marcarBandeja(id, estado){
+  const r = BANDEJA.find(x => x.id === id); if(!r) return;
+  let motivo = null;
+  if(estado === "descartado"){
+    motivo = prompt("¿Por qué se descarta? (por ejemplo: no es un pago, foto repetida)", r.motivo || "");
+    if(motivo === null) return;
+    motivo = motivo.trim() || null;
+  }
+  const cambios = { estado, motivo: estado === "descartado" ? motivo : (estado === "registrado" ? (r.motivo || null) : null),
+    comprobante_id: estado === "registrado" ? ((r.coincidencias && r.coincidencias[0] && r.coincidencias[0].c.id) || null) : null,
+    revisado_por: document.getElementById("user-email").textContent || null, revisado_en: new Date().toISOString() };
+  const { error } = await sb.from("bandeja_comprobantes").update(cambios).eq("id", id);
+  if(error){ const m = document.getElementById("ban-msg"); m.textContent = "No se pudo guardar: " + error.message; m.className = "msg err"; return; }
+  Object.assign(r, cambios); r.coincidencias = r.estado === "pendiente" ? banBuscarCoincidencias(r, BAN_COMPS) : [];
+  pintarBandeja();
+}
+/* Lleva un pago de la bandeja a Registrar comprobante con los datos ya puestos (el usuario revisa y guarda) */
+function usarDeBandeja(id){
+  const r = BANDEJA.find(x => x.id === id); if(!r) return;
+  if(r.coincidencias && r.coincidencias.some(x => x.fuerte) && !confirm("Este pago ya parece estar registrado en el sistema. ¿Quieres cargarlo de todos modos?")) return;
+  document.querySelector('.tab[data-view="comprobantes"]').click();
+  if(editandoComprobanteId !== null) salirModoEdicion();
+  limpiarFormularioComprobante();
+  const poner = (idEl, v) => { if(v != null && v !== ""){ const el = document.getElementById(idEl); el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); } };
+  poner("c-fecha_pago", r.fecha_pago);
+  poner("c-valor_pagado", r.valor);
+  poner("c-cliente", r.cliente);
+  poner("c-nit", r.nit);
+  poner("c-recibo_caja", r.recibo_caja);
+  if(r.banco){ asegurarOpcionBanco(r.banco); cBanco.value = r.banco; cBanco.dispatchEvent(new Event("change", { bubbles: true })); }
+  if(r.n_factura_ref) poner("c-n_factura_ref", r.n_factura_ref);   // dispara la búsqueda de la factura (cliente, asesor y saldo)
+  else { const chk = document.getElementById("c-sinfactura"); chk.checked = true; modoSinFactura(true); }
+  const as = document.getElementById("c-asesor");
+  if(r.asesor && [...as.options].some(o => o.value === r.asesor)) as.value = r.asesor;
+  const m = document.getElementById("c-msg");
+  m.textContent = `Datos cargados desde la bandeja (foto ${r.archivo}${r.referencia ? ", ref. " + r.referencia : ""}). Revísalos antes de guardar${r.nota ? " — nota de lectura: " + r.nota : ""}.`;
+  m.className = "msg ok";
+  document.getElementById("form-comprobante").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+/* Carga una lectura (JSON) a la bandeja; lo ya cargado (misma foto y número de pago) no se duplica ni se pisa */
+/* Acepta 1531433, "1531433.50", "$1.531.433" o "1.531.433,50" */
+function banNumero(v){
+  if(v == null || v === "") return null;
+  if(typeof v === "number") return Number.isFinite(v) ? v : null;
+  let t = String(v).replace(/[^\d.,-]/g, "");
+  if(!/\d/.test(t)) return null;
+  if(t.includes(".") && t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  else if(/^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, "");
+  else t = t.replace(",", ".");
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+function banNormalizarFila(o, lote){
+  const t = v => { const s = (v == null ? "" : String(v)).trim(); return s || null; };
+  const f = v => { const s = t(v); return s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null; };
+  if(!o || !t(o.archivo)) return null;
+  const n = banNumero(o.valor);
+  const estado = ["pendiente", "registrado", "descartado"].includes(o.estado) ? o.estado : (o.tipo === "otro" ? "descartado" : "pendiente");
+  return { archivo: t(o.archivo), item: Number.isInteger(Number(o.item)) && Number(o.item) > 0 ? Number(o.item) : 1, lote: t(o.lote) || lote,
+    fecha_mensaje: f(o.fecha_mensaje), hora_mensaje: t(o.hora_mensaje), remitente: t(o.remitente), tipo: o.tipo === "otro" ? "otro" : "pago",
+    fecha_pago: f(o.fecha_pago), valor: Number.isFinite(n) ? n : null, banco: t(o.banco), referencia: t(o.referencia), n_factura_ref: t(o.n_factura_ref),
+    cliente: t(o.cliente), nit: t(o.nit), asesor: t(o.asesor), recibo_caja: t(o.recibo_caja), concepto: t(o.concepto),
+    confianza: ["alta", "media", "baja"].includes(o.confianza) ? o.confianza : null, nota: t(o.nota), estado, motivo: t(o.motivo) };
+}
+document.getElementById("ban-cargar").addEventListener("click", async () => {
+  const msg = document.getElementById("ban-msg"), btn = document.getElementById("ban-cargar");
+  msg.textContent = ""; msg.className = "msg";
+  const arch = document.getElementById("ban-archivo").files[0];
+  if(!arch){ msg.textContent = "Elige primero el archivo .json con la lectura."; msg.classList.add("err"); return; }
+  let lista;
+  try{ lista = JSON.parse(await arch.text()); }catch(e){ msg.textContent = "El archivo no es un JSON válido."; msg.classList.add("err"); return; }
+  if(!Array.isArray(lista)) lista = lista && Array.isArray(lista.pagos) ? lista.pagos : null;
+  if(!lista){ msg.textContent = "El archivo debe traer una lista de pagos."; msg.classList.add("err"); return; }
+  const lote = arch.name.replace(/\.json$/i, "");
+  const filas = lista.map(o => banNormalizarFila(o, lote)).filter(Boolean);
+  if(!filas.length){ msg.textContent = "No se encontró ningún pago en el archivo."; msg.classList.add("err"); return; }
+  btn.disabled = true; btn.textContent = "Cargando...";
+  const clave = r => r.archivo + "|" + r.item;
+  const yaEstan = new Set(BANDEJA.map(clave));
+  const nuevas = filas.filter(r => !yaEstan.has(clave(r)));
+  let error = null;
+  for(let i = 0; i < nuevas.length && !error; i += 200){
+    ({ error } = await sb.from("bandeja_comprobantes").upsert(nuevas.slice(i, i + 200), { onConflict: "archivo,item", ignoreDuplicates: true }));
+  }
+  btn.disabled = false; btn.textContent = "Cargar a la bandeja";
+  if(error){ msg.textContent = /bandeja_comprobantes|schema cache|does not exist/i.test(error.message || "") ? "Falta el parche v33 en la base de datos: avisa a quien administra el sistema." : "No se pudo cargar: " + error.message; msg.classList.add("err"); return; }
+  msg.textContent = `Listo: ${nuevas.length} nuevos` + (filas.length - nuevas.length ? `, ${filas.length - nuevas.length} ya estaban y no se tocaron.` : ".");
+  msg.classList.add("ok");
+  document.getElementById("ban-archivo").value = "";
+  await cargarBandeja();
+});
+document.getElementById("ban-auto").addEventListener("click", async () => {
+  const lista = BANDEJA.filter(r => r.estado === "pendiente" && (r.coincidencias || []).some(x => x.fuerte));
+  const msg = document.getElementById("ban-msg"); msg.textContent = ""; msg.className = "msg";
+  if(!lista.length){ msg.textContent = "No hay coincidencias seguras por marcar."; return; }
+  if(!confirm(`Hay ${lista.length} pagos que coinciden con un comprobante ya registrado (mismo valor, fecha cercana y misma factura). ¿Marcarlos como registrados?`)) return;
+  let fallos = 0;
+  for(const r of lista){
+    const c = r.coincidencias.find(x => x.fuerte).c;
+    const cambios = { estado: "registrado", comprobante_id: c.id, revisado_por: document.getElementById("user-email").textContent || null, revisado_en: new Date().toISOString() };
+    const { error } = await sb.from("bandeja_comprobantes").update(cambios).eq("id", r.id);
+    if(error) fallos++; else { Object.assign(r, cambios); r.coincidencias = []; }
+  }
+  msg.textContent = `Marcados ${lista.length - fallos} como registrados` + (fallos ? `; ${fallos} no se pudieron guardar.` : ".");
+  msg.classList.add(fallos ? "err" : "ok");
+  pintarBandeja();
+});
+["ban-estado", "ban-alerta"].forEach(i => document.getElementById(i).addEventListener("change", pintarBandeja));
+document.getElementById("ban-buscar").addEventListener("input", pintarBandeja);
+
 </script>
 </body>
 </html>
