@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v50";
+const APP_VERSION = "v51";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -4182,7 +4182,7 @@ async function completarFacturaNueva(){
     if(prefijo) nf = prefijo + nf;
   }
   const duplicada = facs.find(f => normFactura(f.n_factura) === normFactura(nf)) || null;
-  return { n_factura: nf, prefijo, duplicada };
+  return { n_factura: canonFacturaProv(nf), prefijo, duplicada };
 }
 let tCpFac;
 async function pintarFacturaNueva(){
@@ -4192,7 +4192,7 @@ async function pintarFacturaNueva(){
   if(!document.getElementById("cp-proveedor").value.trim()){ st.textContent = "Elige el proveedor para completar el prefijo."; st.className = "hint"; return; }
   const r = await completarFacturaNueva();
   if(r.duplicada){ st.textContent = "Ya existe " + r.duplicada.n_factura + " de este proveedor."; st.className = "lookup-warn"; }
-  else if(r.prefijo){ st.textContent = "Se guardará como " + r.n_factura; st.className = "lookup-ok"; }
+  else if(r.n_factura !== nf){ st.textContent = "Se guardará como " + r.n_factura; st.className = "lookup-ok"; }
   else { st.textContent = ""; st.className = "hint"; }
 }
 ["cp-n_factura", "cp-proveedor"].forEach(id => {
@@ -4214,7 +4214,14 @@ document.getElementById("cp-limpiar").addEventListener("click", limpiarFormulari
    FORM: PAGO A PROVEEDOR
    ============================================================ */
 /* ---- Facturas de un proveedor: se escribe solo el número (5718) y el sistema entiende CASF 5718 ---- */
-const normFactura = s => String(s || "").toUpperCase().replace(/[\s\-_.]+/g, "");   // "CASF 5718" y "casf5718" son la misma
+/* Formato guardado de la factura de un proveedor (igual que canon_factura_prov de la base, parche v34):
+   MAYÚSCULAS y solo letras y números: "CASF 5718", "casf-5718" y "CASF.5718" -> "CASF5718". Los provisionales "S/N-…" se dejan. */
+const canonFacturaProv = s => {
+  const t = String(s || "").trim();
+  if(/^s\s*\/\s*n/i.test(t)) return t;
+  return t.toUpperCase().replace(/[^\p{L}\p{N}]/gu, "") || t;
+};
+const normFactura = s => canonFacturaProv(s);   // para comparar: "CASF 5718" y "casf5718" son la misma
 const soloDigitos = s => String(s || "").replace(/\D/g, "");
 const _facturasProvCache = {};   // proveedor (minúsculas) -> lista de { n_factura, saldo, valor }
 async function facturasDeProveedor(nombre){
