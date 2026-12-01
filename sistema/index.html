@@ -1288,8 +1288,8 @@
         <div class="hint" id="hp-msg" style="margin:6px 0;"></div>
         <div class="table-wrap">
           <table id="hp-tabla">
-            <thead><tr><th>Fecha de pago</th><th>Proveedor</th><th>N° factura</th><th class="num">Valor pagado</th><th>Estado</th><th>Observaciones</th><th></th></tr></thead>
-            <tbody><tr><td colspan="7" class="empty-state">Cargando...</td></tr></tbody>
+            <thead><tr><th>Fecha de pago</th><th>Proveedor</th><th>N° factura</th><th>Fecha factura</th><th class="num">Valor pagado</th><th>Estado</th><th>Observaciones</th><th></th></tr></thead>
+            <tbody><tr><td colspan="8" class="empty-state">Cargando...</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v51";
+const APP_VERSION = "v52";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -6014,9 +6014,18 @@ async function cargarPagosProv(){
     PAGOS_ANULAR.disponible = false;
     ({ data, error } = await consulta("id,fecha_pago,proveedor,n_factura,valor_pagado,estado,observaciones"));
   }
-  if(error){ tb.innerHTML = `<tr><td colspan="7" class="empty-state">No se pudo cargar: ${escapar(error.message)}</td></tr>`; return; }
+  if(error){ tb.innerHTML = `<tr><td colspan="8" class="empty-state">No se pudo cargar: ${escapar(error.message)}</td></tr>`; return; }
   const filas = data || [];
   HISTORIAL_PAGOS_PROV = filas;
+  // Fecha de cada factura (el enlace pago ↔ factura es por proveedor + número). Si falla, la columna queda en blanco.
+  const fechaFac = {};
+  try{
+    const nums = [...new Set(filas.map(r => r.n_factura).filter(Boolean))];
+    for(let i = 0; i < nums.length; i += 150){
+      const { data: fs } = await sb.from("compras_proveedores").select("proveedor,n_factura,fecha").in("n_factura", nums.slice(i, i + 150));
+      (fs || []).forEach(f => { fechaFac[String(f.proveedor).trim().toLowerCase() + "|" + f.n_factura] = f.fecha; });
+    }
+  }catch(_){}
   const vigentes = filas.filter(r => !r.anulado);   // los anulados se ven pero no suman
   document.getElementById("hp-n").textContent = vigentes.length;
   document.getElementById("hp-total").textContent = fmtCOP(vigentes.reduce((a, r) => a + (parseFloat(r.valor_pagado) || 0), 0));
@@ -6024,7 +6033,7 @@ async function cargarPagosProv(){
   const btnFila = "padding:5px 12px; font-size:11px;";
   const fechaLocal = f => (f ? new Date(f).toLocaleDateString("es-CO") : "");
   tb.innerHTML = filas.length === 0
-    ? `<tr><td colspan="7" class="empty-state">No hay pagos con esos filtros.</td></tr>`
+    ? `<tr><td colspan="8" class="empty-state">No hay pagos con esos filtros.</td></tr>`
     : filas.map(r => {
         const anul = !!r.anulado;
         const tach = t => anul ? `<s>${t}</s>` : t;
@@ -6035,6 +6044,7 @@ async function cargarPagosProv(){
           : `<button type="button" class="btn-submit" data-hp-corregir="${r.id}" style="${btnFila} background:var(--steel-800);" title="Anula este pago y abre el formulario con sus datos para registrarlo bien">Corregir</button>
              <button type="button" class="btn-submit" data-hp-anular="${r.id}" style="${btnFila} background:var(--red);">Anular</button>`;
         return `<tr${anul ? ' class="gasto-anulado"' : ""}><td>${tach(escapar(r.fecha_pago))}</td><td>${tach(escapar(r.proveedor))}</td><td>${tach(escapar(r.n_factura))}</td>
+          <td>${tach(escapar(fechaFac[String(r.proveedor).trim().toLowerCase() + "|" + r.n_factura] || "—"))}</td>
           <td class="num">${tach(fmtCOP(r.valor_pagado))}</td><td>${anul ? "Anulado" : escapar(r.estado || "—")}</td>
           <td>${escapar(r.observaciones || "")}${nota ? `<br><span class="hint">${nota}</span>` : ""}</td><td>${acciones}</td></tr>`;
       }).join("");
