@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v53";
+const APP_VERSION = "v54";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -5130,7 +5130,7 @@ async function cargarDashboard(){
   const saldoBancos = n(k.saldo_bancos);
   set("d-bancos", (saldoBancos < 0 ? "−" : "") + fmtCOP(Math.abs(saldoBancos)));
   set("d-bancos-sub", "Saldo inicial + recaudos − pagos a proveedores − gastos" +
-      (n(k.ajustes_bancos_n) > 0 ? ` + ajustes (${fmtCOP(n(k.ajustes_bancos))} en ${k.ajustes_bancos_n} movimientos sin fecha legible)` : ""));
+      (n(k.ajustes_bancos_n) > 0 ? ` + ajustes (${fmtCOP(n(k.ajustes_bancos))} en ${k.ajustes_bancos_n} ${n(k.ajustes_bancos_n) === 1 ? "movimiento" : "movimientos"})` : ""));
   set("d-corriente-label", `Cartera vencida < ${EMPRESA.diasAlertaVencida} días`);
   set("d-corriente", fmtCOP(n(k.cartera_corriente)));
   set("d-vencida-label", `Cartera vencida ≥ ${EMPRESA.diasAlertaVencida} días`);
@@ -6070,7 +6070,12 @@ async function cargarPagosProv(){
     if(PAGOS_ANULAR.disponible && !mostrarAnulados) q = q.eq("anulado", false);
     return q;
   };
-  let { data, error } = await consulta(PAGOS_ANULAR.disponible ? "id,fecha_pago,proveedor,n_factura,valor_pagado,retencion,ica,estado,observaciones,anulado,anulado_motivo,anulado_por,anulado_en" : "id,fecha_pago,proveedor,n_factura,valor_pagado,estado,observaciones");
+  const colsCompletas = () => "id,fecha_pago,proveedor,n_factura,valor_pagado,retencion,ica,estado,observaciones,anulado,anulado_motivo,anulado_por,anulado_en" + (ANT_SIS.disponible ? ",anterior_al_sistema" : "");
+  let { data, error } = await consulta(PAGOS_ANULAR.disponible ? colsCompletas() : "id,fecha_pago,proveedor,n_factura,valor_pagado,estado,observaciones");
+  if(error && PAGOS_ANULAR.disponible && ANT_SIS.disponible){      // la base aún no tiene el SQL v51 (columna anterior_al_sistema): se reintenta sin ella, sin apagar la anulación
+    ANT_SIS.disponible = false;
+    ({ data, error } = await consulta(colsCompletas()));
+  }
   if(error && PAGOS_ANULAR.disponible){          // la base aún no tiene el parche v19: se muestra el historial sin anulación
     PAGOS_ANULAR.disponible = false;
     ({ data, error } = await consulta("id,fecha_pago,proveedor,n_factura,valor_pagado,estado,observaciones"));
@@ -6090,7 +6095,9 @@ async function cargarPagosProv(){
   const vigentes = filas.filter(r => !r.anulado);   // los anulados se ven pero no suman
   document.getElementById("hp-n").textContent = vigentes.length;
   document.getElementById("hp-total").textContent = fmtCOP(vigentes.reduce((a, r) => a + (parseFloat(r.valor_pagado) || 0), 0));
-  document.getElementById("hp-msg").textContent = filas.length >= 300 ? "Se muestran los 300 más recientes: refina la búsqueda o las fechas para ver otros." : "";
+  const histPag = vigentes.filter(r => r.anterior_al_sistema);   // pagos "anteriores al sistema": cuentan aquí pero no restan del saldo en bancos
+  document.getElementById("hp-msg").textContent = (filas.length >= 300 ? "Se muestran los 300 más recientes: refina la búsqueda o las fechas para ver otros. " : "")
+    + (histPag.length ? `El total incluye ${histPag.length} pago(s) anteriores al sistema por ${fmtCOP(histPag.reduce((a, r) => a + (parseFloat(r.valor_pagado) || 0), 0))}: no mueven el saldo en bancos.` : "");
   const btnFila = "padding:5px 12px; font-size:11px;";
   const fechaLocal = f => (f ? new Date(f).toLocaleDateString("es-CO") : "");
   tb.innerHTML = filas.length === 0
@@ -6106,7 +6113,7 @@ async function cargarPagosProv(){
              <button type="button" class="btn-submit" data-hp-anular="${r.id}" style="${btnFila} background:var(--red);">Anular</button>`;
         return `<tr${anul ? ' class="gasto-anulado"' : ""}><td>${tach(escapar(r.fecha_pago))}</td><td>${tach(escapar(r.proveedor))}</td><td>${tach(escapar(r.n_factura))}</td>
           <td>${tach(escapar(fechaFac[String(r.proveedor).trim().toLowerCase() + "|" + r.n_factura] || "—"))}</td>
-          <td class="num">${tach(fmtCOP(r.valor_pagado))}</td><td>${anul ? "Anulado" : escapar(r.estado || "—")}</td>
+          <td class="num">${tach(fmtCOP(r.valor_pagado))}</td><td>${anul ? "Anulado" : escapar(r.estado || "—")}${r.anterior_al_sistema && !anul ? `<br><span class="hint" title="Pago hecho antes del sistema: figura para cerrar la factura con una fecha, pero no resta del saldo en bancos.">Anterior al sistema · no mueve bancos</span>` : ""}</td>
           <td>${escapar(r.observaciones || "")}${nota ? `<br><span class="hint">${nota}</span>` : ""}</td><td>${acciones}</td></tr>`;
       }).join("");
 }
@@ -6116,6 +6123,7 @@ document.getElementById("hp-buscar").addEventListener("input", () => { clearTime
 /* Anular un pago a proveedor (parche v19). No borra: queda con quién, cuándo y por qué; la factura recupera su saldo y el pago
    deja de contar en el saldo en bancos. "Corregir" = anular + abrir el formulario de pago con los mismos datos para registrarlo bien. */
 const PAGOS_ANULAR = { disponible: true };
+const ANT_SIS = { disponible: true };   // SQL v51: columna pagos_proveedores.anterior_al_sistema (si no existe, el historial se ve sin la etiqueta)
 let HISTORIAL_PAGOS_PROV = [];
 async function anularPagoProv(id, corregir){
   const p = HISTORIAL_PAGOS_PROV.find(x => x.id === id);
