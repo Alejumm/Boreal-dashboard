@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v54";
+const APP_VERSION = "v55";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -3123,6 +3123,14 @@ async function comprobanteRepetido(fila){
     return hits.length ? hits : null;
   }catch(_){ return null; }
 }
+/* Fecha de un comprobante: aviso si es posterior a hoy o de hace más de 45 días (devuelve el texto o null). */
+function avisoFechaComprobante(fecha){
+  if(!fecha) return null;
+  const hoy = hoyISO();
+  if(fecha > hoy) return `La fecha de pago del comprobante (${fecha}) es posterior a hoy (${hoy}).`;
+  const d = diasEntreISO(hoy, fecha);
+  return d > 45 ? `La fecha de pago del comprobante (${fecha}) es de hace ${d} días: ¿es un comprobante atrasado o la fecha está mal?` : null;
+}
 const textoRepetido = hits => hits.slice(0, 3).map(r =>
   `• ${r.fecha_pago} · ${r.cliente || "—"} · ${r.n_factura_ref || "sin factura"} · ${fmtCOP(r.valor_pagado)}${r.recibo_caja ? " · recibo " + r.recibo_caja : ""}`).join("\n")
   + (hits.length > 3 ? `\n… y ${hits.length - 3} más` : "");
@@ -3153,6 +3161,12 @@ document.getElementById("form-comprobante").addEventListener("submit", async (e)
     btn.disabled = true; btn.textContent = "Guardando...";
     const filaPA = { ...base, cliente: base.cliente || "POR APLICAR", n_factura_ref: null, valor_pagado: valor, tipo_pago: "Por aplicar",
       entregado_por: esBancoEfectivo(cBanco.value) ? (cEntregadoPor.value.trim() || null) : null, valor_total_comprobante: valor, grupo_id: null };
+    const avFechaPA = avisoFechaComprobante(base.fecha_pago);
+    if(avFechaPA && !confirm(`REVISA LA FECHA. ${avFechaPA}\n\n¿Guardar de todos modos?`)){
+      btn.disabled = false; btn.textContent = "Guardar comprobante";
+      msg.textContent = "No se guardó: revisa la fecha de pago."; msg.classList.add("err");
+      return;
+    }
     const repPA = await comprobanteRepetido(filaPA);
     if(repPA && !confirm(`POSIBLE COMPROBANTE REPETIDO. Ya hay registrado:\n\n${textoRepetido(repPA)}\n\n¿Guardar este comprobante de todos modos?`)){
       btn.disabled = false; btn.textContent = "Guardar comprobante";
@@ -3326,6 +3340,12 @@ document.getElementById("form-comprobante").addEventListener("submit", async (e)
     payloads.push(filaCredito(totalMover, gid, payloads[0].valor_total_comprobante));
   }
 
+  const avFecha = avisoFechaComprobante(base.fecha_pago);
+  if(avFecha && !confirm(`REVISA LA FECHA. ${avFecha}\n\n¿Guardar de todos modos?`)){
+    btn.disabled = false; btn.textContent = "Guardar comprobante";
+    msg.textContent = "No se guardó: revisa la fecha de pago."; msg.classList.add("err");
+    return;
+  }
   const repetido = await comprobanteRepetido(payloads[0]);
   if(repetido && !confirm(`POSIBLE COMPROBANTE REPETIDO. Ya hay registrado:\n\n${textoRepetido(repetido)}\n\n¿Guardar este comprobante de todos modos?`)){
     btn.disabled = false; btn.textContent = "Guardar comprobante";
@@ -4193,6 +4213,13 @@ document.getElementById("form-compra").addEventListener("submit", async (e) => {
     payload.notas_credito = ncValor;
   }
 
+  const avisos = await avisosFacturaNueva(payload);
+  if(avisos.length && !confirm("REVISA ANTES DE GUARDAR LA FACTURA:\n\n• " + avisos.join("\n\n• ") + "\n\n¿Guardar de todos modos?")){
+    btn.disabled = false; btn.textContent = "Guardar compra";
+    msg.textContent = "No se guardó: revisa los avisos."; msg.classList.add("err");
+    return;
+  }
+
   const { error } = await sb.from("compras_proveedores").insert(payload);
   btn.disabled = false; btn.textContent = "Guardar compra";
   if(error){
@@ -4208,6 +4235,69 @@ document.getElementById("form-compra").addEventListener("submit", async (e) => {
   limpiarFormularioCompra(true);
   cargarCarteraProveedores();
 });
+
+/* Avisos al registrar una factura de proveedor (no bloquean: piden confirmar). Tres señales de error de digitación:
+   1) fecha posterior a hoy; 2) el mismo número ya existe en OTRO proveedor (¿el mismo proveedor escrito de otra forma?);
+   3) el número se aleja mucho de las últimas facturas del proveedor (¿se cargó al proveedor equivocado?). Si una consulta falla, ese aviso se omite. */
+const numeroFinal = s => { const m = String(s || "").match(/(\d+)\D*$/); return m ? parseInt(m[1], 10) : null; };
+const diasEntreISO = (a, b) => Math.round((new Date(a + "T00:00:00") - new Date(b + "T00:00:00")) / 86400000);
+const sumarDiasISO = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return d.toLocaleDateString("en-CA"); };
+
+/* Avisos al registrar un PAGO a proveedor: fecha futura o anterior a la factura; pago casi la décima parte del saldo (¿falta un cero?);
+   mismo proveedor y mismo valor en el mes alrededor de la fecha (¿repetido?). El pago de más tiene su propio control (pide motivo). */
+async function avisosPagoProveedor(payload, f){
+  const avisos = [];
+  const hoy = hoyISO();
+  if(payload.fecha_pago && payload.fecha_pago > hoy) avisos.push(`La fecha del pago (${payload.fecha_pago}) es posterior a hoy (${hoy}).`);
+  if(f && f.fecha && payload.fecha_pago && payload.fecha_pago < f.fecha) avisos.push(`La fecha del pago (${payload.fecha_pago}) es anterior a la fecha de la factura (${f.fecha}).`);
+  const aplicado = (payload.valor_pagado || 0) + (payload.retencion || 0) + (payload.ica || 0);
+  if(f){
+    const saldo = parseFloat(f.saldo) || 0;
+    if(saldo > 0 && aplicado > 0 && Math.abs(aplicado * 10 - saldo) <= saldo * 0.02){
+      avisos.push(`El pago (${fmtCOP(aplicado)}) es casi la décima parte del saldo de la factura (${fmtCOP(saldo)}): ¿falta un cero?`);
+    }
+  }
+  if(payload.valor_pagado > 0 && payload.fecha_pago){
+    try{
+      const { data: rep } = await sb.from("pagos_proveedores").select("id,fecha_pago,n_factura").eq("proveedor", payload.proveedor)
+        .eq("valor_pagado", payload.valor_pagado).eq("anulado", false)
+        .gte("fecha_pago", sumarDiasISO(payload.fecha_pago, -30)).lte("fecha_pago", sumarDiasISO(payload.fecha_pago, 30)).limit(4);
+      if(rep && rep.length){
+        avisos.push(`${payload.proveedor} ya tiene ${rep.length > 1 ? "pagos" : "un pago"} del mismo valor (${fmtCOP(payload.valor_pagado)}) cerca de esa fecha: `
+          + rep.map(x => `${x.fecha_pago} · ${x.n_factura || "sin factura"}`).join("; ") + ". ¿Es un pago repetido?");
+      }
+    }catch(_){}
+  }
+  return avisos;
+}
+
+async function avisosFacturaNueva(payload){
+  const avisos = [];
+  const hoy = hoyISO();
+  if(payload.fecha && payload.fecha > hoy) avisos.push(`La fecha de la factura (${payload.fecha}) es posterior a hoy (${hoy}).`);
+  if(payload.fecha && payload.fecha <= hoy && diasEntreISO(hoy, payload.fecha) > 90) avisos.push(`La fecha de la factura (${payload.fecha}) es de hace ${diasEntreISO(hoy, payload.fecha)} días: ¿es una factura antigua o la fecha está mal?`);
+  if(payload.fecha && payload.vencimiento && payload.vencimiento < payload.fecha) avisos.push(`El vencimiento (${payload.vencimiento}) es anterior a la fecha de la factura (${payload.fecha}).`);
+  try{
+    const { data: otras } = await sb.from("compras_proveedores").select("proveedor,n_factura,fecha,valor")
+      .eq("n_factura", payload.n_factura).neq("proveedor", payload.proveedor).limit(5);
+    if(otras && otras.length){
+      avisos.push(`El número ${payload.n_factura} ya está registrado para otro proveedor: ` + otras.map(o => `${o.proveedor} (${o.fecha}, ${fmtCOP(o.valor)})`).join("; ")
+        + ". ¿Es el mismo proveedor escrito de otra forma, o una factura repetida?");
+    }
+  }catch(_){}
+  try{
+    const facs = await facturasDeProveedor(payload.proveedor);            // vienen ordenadas de la más reciente a la más antigua
+    const nuevo = numeroFinal(payload.n_factura);
+    const recientes = (facs || []).slice(0, 6).map(f => numeroFinal(f.n_factura)).filter(x => x !== null);
+    if(nuevo !== null && recientes.length >= 3){
+      const orden = recientes.slice().sort((a, b) => a - b), med = orden[Math.floor(orden.length / 2)];
+      if(Math.abs(nuevo - med) > Math.max(30, med * 0.2)){
+        avisos.push(`El número ${payload.n_factura} se aleja de las últimas facturas de ${payload.proveedor} (${recientes.join(", ")}). ¿Es el proveedor correcto?`);
+      }
+    }
+  }catch(_){}
+  return avisos;
+}
 
 /* Factura nueva: si escriben solo el número (5718) se completa con el prefijo del proveedor (CASF 5718). */
 async function completarFacturaNueva(){
@@ -4445,11 +4535,26 @@ document.getElementById("form-pago-prov").addEventListener("submit", async (e) =
     mes_comercial: mesDe(fecha_pago),
   };
 
+  // La factura del pago (si existe): se usa para los avisos y para el control de pago de más
+  let fFac = null;
+  if(payload.n_factura){
+    try{
+      const { data: fs } = await sb.from("compras_proveedores").select("valor,saldo,fecha").eq("proveedor", payload.proveedor).eq("n_factura", payload.n_factura).limit(1);
+      fFac = (fs && fs[0]) || null;
+    }catch(_){}
+  }
+  // Avisos (piden confirmar): fecha futura o anterior a la factura, pago casi la décima parte del saldo (¿falta un cero?), pago repetido
+  const avisosPago = await avisosPagoProveedor(payload, fFac);
+  if(avisosPago.length && !confirm("REVISA ANTES DE GUARDAR EL PAGO:\n\n• " + avisosPago.join("\n\n• ") + "\n\n¿Guardar de todos modos?")){
+    btn.disabled = false; btn.textContent = "Guardar pago";
+    msg.textContent = "No se guardó: revisa los avisos."; msg.classList.add("err");
+    return;
+  }
+
   // Control de pago de más: si lo aplicado (valor + retención + ICA) supera el saldo de la factura, hay que escribir un motivo (queda en observaciones)
   if(payload.n_factura){
     try{
-      const { data: fs } = await sb.from("compras_proveedores").select("valor,saldo").eq("proveedor", payload.proveedor).eq("n_factura", payload.n_factura).limit(1);
-      const f = fs && fs[0];
+      const f = fFac;
       if(f){
         const aplicado = payload.valor_pagado + (payload.retencion || 0) + (payload.ica || 0);
         const saldoFac = parseFloat(f.saldo) || 0;
@@ -4519,6 +4624,16 @@ document.getElementById("form-gasto").addEventListener("submit", async (e) => {
     if(parecidos && parecidos.length > 0){
       const seguir = confirm(`Ya hay registrado un gasto con la misma fecha y valor: ${parecidos.map(x => "«" + x.concepto + "»").join(", ")}.\n\n¿Guardar de todos modos?`);
       if(!seguir){ btn.disabled = false; btn.textContent = "Guardar gasto"; return; }
+    } else if(payload.valor > 0 && payload.concepto){
+      // Mismo concepto y mismo valor en los 7 días alrededor de la fecha (¿gasto cargado dos veces?)
+      try{
+        const { data: rep } = await sb.from("gastos_empresa").select("id,fecha,concepto").ilike("concepto", payload.concepto.replace(/[%_]/g, m => "\\" + m))
+          .eq("valor", payload.valor).eq("anulado", false).gte("fecha", sumarDiasISO(fecha, -7)).lte("fecha", sumarDiasISO(fecha, 7)).limit(3);
+        if(rep && rep.length > 0){
+          const seguir = confirm(`Ya hay ${rep.length > 1 ? "gastos" : "un gasto"} con el mismo concepto y valor en esa semana: ${rep.map(x => "«" + x.concepto + "» (" + x.fecha + ")").join(", ")}.\n\n¿Es un gasto repetido? ¿Guardar de todos modos?`);
+          if(!seguir){ btn.disabled = false; btn.textContent = "Guardar gasto"; return; }
+        }
+      }catch(_){}
     }
   }
 
