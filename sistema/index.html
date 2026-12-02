@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v52";
+const APP_VERSION = "v53";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -3102,6 +3102,31 @@ cValorPagado.addEventListener("input", actualizarHintDescuento);
    ============================================================ */
 let editandoComprobanteId = null;
 
+/* Control de comprobante repetido: mismo día y valor con el mismo cliente (o NIT), el mismo recibo de caja, o el mismo asesor si va "por aplicar".
+   Devuelve la lista de coincidencias o null. Si la consulta falla, no estorba (devuelve null). */
+async function comprobanteRepetido(fila){
+  try{
+    const valor = parseFloat(fila.valor_pagado) || 0;
+    if(!(valor > 0)) return null;
+    const cols = "id,fecha_pago,cliente,nit,n_factura_ref,valor_pagado,recibo_caja,tipo_pago,asesor";
+    const { data } = await sb.from("comprobantes").select(cols).eq("fecha_pago", fila.fecha_pago).eq("valor_pagado", valor).limit(30);
+    const cli = String(fila.cliente || "").trim().toLowerCase(), nit = String(fila.nit || "").trim();
+    const hits = (data || []).filter(r =>
+      (cli && cli !== "por aplicar" && String(r.cliente || "").trim().toLowerCase() === cli) ||
+      (nit && String(r.nit || "").trim() === nit) ||
+      (fila.tipo_pago === "Por aplicar" && r.tipo_pago === "Por aplicar" && fila.asesor && r.asesor === fila.asesor));
+    const rc = String(fila.recibo_caja || "").trim();
+    if(rc){
+      const { data: d2 } = await sb.from("comprobantes").select(cols).eq("recibo_caja", rc).limit(10);
+      (d2 || []).forEach(r => { if(!hits.some(h => h.id === r.id)) hits.push(r); });
+    }
+    return hits.length ? hits : null;
+  }catch(_){ return null; }
+}
+const textoRepetido = hits => hits.slice(0, 3).map(r =>
+  `• ${r.fecha_pago} · ${r.cliente || "—"} · ${r.n_factura_ref || "sin factura"} · ${fmtCOP(r.valor_pagado)}${r.recibo_caja ? " · recibo " + r.recibo_caja : ""}`).join("\n")
+  + (hits.length > 3 ? `\n… y ${hits.length - 3} más` : "");
+
 document.getElementById("form-comprobante").addEventListener("submit", async (e) => {
   e.preventDefault();
   const msg = document.getElementById("c-msg");
@@ -3128,6 +3153,12 @@ document.getElementById("form-comprobante").addEventListener("submit", async (e)
     btn.disabled = true; btn.textContent = "Guardando...";
     const filaPA = { ...base, cliente: base.cliente || "POR APLICAR", n_factura_ref: null, valor_pagado: valor, tipo_pago: "Por aplicar",
       entregado_por: esBancoEfectivo(cBanco.value) ? (cEntregadoPor.value.trim() || null) : null, valor_total_comprobante: valor, grupo_id: null };
+    const repPA = await comprobanteRepetido(filaPA);
+    if(repPA && !confirm(`POSIBLE COMPROBANTE REPETIDO. Ya hay registrado:\n\n${textoRepetido(repPA)}\n\n¿Guardar este comprobante de todos modos?`)){
+      btn.disabled = false; btn.textContent = "Guardar comprobante";
+      msg.textContent = "No se guardó: parece un comprobante repetido."; msg.classList.add("err");
+      return;
+    }
     const { error: errPA } = await sb.from("comprobantes").insert([filaPA]);
     btn.disabled = false; btn.textContent = "Guardar comprobante";
     if(errPA){ msg.textContent = "Error al guardar: " + errPA.message; msg.classList.add("err"); return; }
@@ -3293,6 +3324,13 @@ document.getElementById("form-comprobante").addEventListener("submit", async (e)
     const gid = payloads[0].grupo_id || crypto.randomUUID();
     payloads.forEach(x => { x.grupo_id = gid; });
     payloads.push(filaCredito(totalMover, gid, payloads[0].valor_total_comprobante));
+  }
+
+  const repetido = await comprobanteRepetido(payloads[0]);
+  if(repetido && !confirm(`POSIBLE COMPROBANTE REPETIDO. Ya hay registrado:\n\n${textoRepetido(repetido)}\n\n¿Guardar este comprobante de todos modos?`)){
+    btn.disabled = false; btn.textContent = "Guardar comprobante";
+    msg.textContent = "No se guardó: parece un comprobante repetido."; msg.classList.add("err");
+    return;
   }
 
   const { error } = await sb.from("comprobantes").insert(payloads);
@@ -4406,6 +4444,29 @@ document.getElementById("form-pago-prov").addEventListener("submit", async (e) =
     observaciones: document.getElementById("pp-observaciones").value.trim() || null,
     mes_comercial: mesDe(fecha_pago),
   };
+
+  // Control de pago de más: si lo aplicado (valor + retención + ICA) supera el saldo de la factura, hay que escribir un motivo (queda en observaciones)
+  if(payload.n_factura){
+    try{
+      const { data: fs } = await sb.from("compras_proveedores").select("valor,saldo").eq("proveedor", payload.proveedor).eq("n_factura", payload.n_factura).limit(1);
+      const f = fs && fs[0];
+      if(f){
+        const aplicado = payload.valor_pagado + (payload.retencion || 0) + (payload.ica || 0);
+        const saldoFac = parseFloat(f.saldo) || 0;
+        const sobra = aplicado - saldoFac;
+        if(sobra > 1000){
+          const motivo = (prompt(`ESTE PAGO DEJA LA FACTURA ${payload.n_factura} PAGADA DE MÁS por ${fmtCOP(sobra)}.\n\nSaldo de la factura: ${fmtCOP(saldoFac)}\nLo que aplica este pago (valor + retención + ICA): ${fmtCOP(aplicado)}\n\nSi es correcto, escribe el motivo para guardarlo igual (queda en las observaciones). Si no, cancela y revisa el valor. ¿Ya existe un pago de esta factura?`, "") || "").trim();
+          if(!motivo){
+            btn.disabled = false; btn.textContent = "Guardar pago";
+            msg.textContent = `No se guardó: el pago deja la factura pagada de más por ${fmtCOP(sobra)}. Revisa el valor o confirma con un motivo.`;
+            msg.classList.add("err");
+            return;
+          }
+          payload.observaciones = (payload.observaciones ? payload.observaciones + " · " : "") + "Pago de más autorizado: " + motivo;
+        }
+      }
+    }catch(_){ /* si no se puede consultar la factura, se guarda como antes */ }
+  }
 
   const { error } = await sb.from("pagos_proveedores").insert(payload);
   btn.disabled = false; btn.textContent = "Guardar pago";
