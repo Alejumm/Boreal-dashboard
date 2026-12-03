@@ -1905,7 +1905,7 @@
    ============================================================ */
 /* Versión de este archivo (se muestra arriba y se compara con version.json del sitio) y versión mínima de la base que necesita.
    Al cambiar el HTML: subir APP_VERSION; si trae un parche SQL nuevo: subir también ESQUEMA_REQUERIDO. */
-const APP_VERSION = "v55";
+const APP_VERSION = "v56";
 const ESQUEMA_REQUERIDO = 17;
 
 const EMPRESA = {
@@ -6466,6 +6466,77 @@ function banAlertas(r){
   if(r.estado === "pendiente" && !r.fecha_pago) a.push({ clase: "badge-pend", texto: "Sin fecha" });
   return a;
 }
+/* Asesor sugerido para los pagos de la bandeja que no lo traen (la foto casi nunca lo dice). Se infiere de las ventas, en este orden:
+   1) la factura del pago (su comercial); 2) el NIT; 3) el nombre del cliente (los nombres vienen cortados: se busca por el comienzo).
+   Con el NIT o el nombre se toma el comercial que más vendió a ese cliente; si hay empate no se infiere. Es solo una sugerencia: se muestra
+   en cursiva con su origen y "Usar" lo propone, pero la persona lo confirma. Si una consulta falla, esa fila queda sin sugerencia. */
+const BAN_INF = new Map();
+const banLimpiarNombre = s => String(s || "").replace(/\([^)]*\)/g, " ").replace(/(\.{2,}|…).*$/, "").replace(/\s+/g, " ").trim();
+function banElegirAsesor(filas){
+  const cuenta = {}; let n = 0;
+  (filas || []).forEach(f => { const c = String(f.comercial || "").trim(); if(!c || /^sin asignar$/i.test(c)) return; cuenta[c] = (cuenta[c] || 0) + 1; n++; });
+  const orden = Object.entries(cuenta).sort((a, b) => b[1] - a[1]);
+  if(!orden.length) return null;
+  if(orden.length > 1 && orden[1][1] === orden[0][1]) return null;     // empate: no se infiere
+  return { nombre: orden[0][0], share: orden[0][1] / n, n };
+}
+async function banInferirAsesores(){
+  const pend = BANDEJA.filter(r => r.estado === "pendiente" && r.tipo === "pago" && !r.asesor);
+  if(!pend.length) return;
+  const normFac = s => String(s || "").trim().toUpperCase().replace(/\s+/g, "");
+  // 1) por factura (una consulta por lotes de 100)
+  const refs = [...new Set(pend.map(r => normFac(r.n_factura_ref)).filter(Boolean))].filter(x => !BAN_INF.has("f|" + x));
+  for(let i = 0; i < refs.length; i += 100){
+    try{
+      const lote = refs.slice(i, i + 100);
+      const { data } = await sb.from("ventas").select("n_factura,comercial").in("n_factura", lote);
+      const por = {}; (data || []).forEach(v => { por[normFac(v.n_factura)] = v.comercial; });
+      lote.forEach(x => BAN_INF.set("f|" + x, por[x] && !/^sin asignar$/i.test(por[x]) ? { nombre: por[x], share: 1, n: 1 } : null));
+    }catch(_){}
+  }
+  for(const r of pend){
+    const f = BAN_INF.get("f|" + normFac(r.n_factura_ref));
+    if(f) r.asesor_inferido = { ...f, origen: "factura" };
+  }
+  // 2) por NIT y 3) por nombre del cliente, solo para lo que sigue sin sugerencia
+  const consultas = new Map();
+  for(const r of pend){
+    if(r.asesor_inferido) continue;
+    const nit = String(r.nit || "").trim();
+    const nombre = banLimpiarNombre(r.cliente);
+    if(nit) consultas.set("n|" + nit, () => sb.from("ventas").select("comercial").eq("nit", nit).limit(200));
+    if(nombre.length >= 5){
+      const esc = nombre.replace(/[%_,()]/g, " ").replace(/\s+/g, " ").trim();
+      consultas.set("c|" + esc.toLowerCase(), async () => {
+        let { data } = await sb.from("ventas").select("comercial").ilike("cliente", esc + "%").limit(200);
+        if(!data || !data.length){
+          const tokens = esc.split(" ").filter(t => t.length >= 3);
+          if(tokens.length >= 2) ({ data } = await sb.from("ventas").select("comercial").ilike("cliente", "%" + tokens.join("%") + "%").limit(200));
+        }
+        return { data };
+      });
+    }
+  }
+  await Promise.all([...consultas.entries()].filter(([k]) => !BAN_INF.has(k)).map(async ([k, q]) => {
+    try{ const { data } = await q(); BAN_INF.set(k, banElegirAsesor(data)); }catch(_){}
+  }));
+  for(const r of pend){
+    if(r.asesor_inferido) continue;
+    const nit = String(r.nit || "").trim();
+    const porNit = nit ? BAN_INF.get("n|" + nit) : null;
+    if(porNit){ r.asesor_inferido = { ...porNit, origen: "NIT" }; continue; }
+    const nombre = banLimpiarNombre(r.cliente).replace(/[%_,()]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    const porNombre = nombre.length >= 5 ? BAN_INF.get("c|" + nombre) : null;
+    if(porNombre) r.asesor_inferido = { ...porNombre, origen: "cliente" };
+  }
+}
+const banAsesorHtml = r => {
+  if(r.asesor) return escapar(r.asesor);
+  const a = r.asesor_inferido;
+  if(!a) return "—";
+  const tip = a.origen === "factura" ? "Comercial de la factura de este pago" : `Comercial que más le ha vendido a este ${a.origen}${a.n > 1 ? " (" + Math.round(a.share * 100) + " % de " + a.n + " ventas)" : ""}`;
+  return `<em title="${escapar(tip)}">${escapar(a.nombre)}</em><div class="hint">sugerido por ${escapar(a.origen)}</div>`;
+};
 async function cargarBandeja(){
   const tb = document.querySelector("#ban-tabla tbody");
   const { data, error } = await traerFilas(() => sb.from("bandeja_comprobantes").select("*").order("fecha_pago", { ascending: false, nullsFirst: false }).order("archivo").order("item").order("id"), 3000);
@@ -6486,6 +6557,7 @@ async function cargarBandeja(){
   }
   BANDEJA.forEach(r => { r.coincidencias = r.estado === "pendiente" ? banBuscarCoincidencias(r, BAN_COMPS) : []; });
   pintarBandeja();
+  try{ await banInferirAsesores(); pintarBandeja(); }catch(_){}      // el asesor sugerido llega después, para no demorar la pantalla
 }
 function pintarBandeja(){
   const tb = document.querySelector("#ban-tabla tbody");
@@ -6501,7 +6573,7 @@ function pintarBandeja(){
   const ult = BANDEJA.map(r => r.archivo).sort().pop();
   document.getElementById("ban-ultima").textContent = ult || "—";
   const filas = BANDEJA.filter(r => (!estado || r.estado === estado)
-    && (!texto || [r.cliente, r.n_factura_ref, r.referencia, r.archivo, r.concepto, r.asesor].some(v => String(v || "").toLowerCase().includes(texto)))
+    && (!texto || [r.cliente, r.n_factura_ref, r.referencia, r.archivo, r.concepto, r.asesor, r.asesor_inferido && r.asesor_inferido.nombre].some(v => String(v || "").toLowerCase().includes(texto)))
     && (!soloAlerta || banAlertas(r).length));
   document.getElementById("ban-hint").textContent = `${filas.length} de ${BANDEJA.length} registros`;
   if(!filas.length){ tb.innerHTML = `<tr><td colspan="10" class="empty-state">${BANDEJA.length ? "No hay registros con ese filtro." : "La bandeja está vacía. Carga una lectura nueva con el botón de arriba."}</td></tr>`; return; }
@@ -6523,7 +6595,7 @@ function pintarBandeja(){
       <td>${escapar(etiquetaBanco(r.banco))}</td>
       <td>${escapar(r.n_factura_ref || "—")}</td>
       <td>${escapar(r.cliente || "—")}${det ? `<div class="hint">${det}</div>` : ""}</td>
-      <td>${escapar(r.asesor || "—")}</td>
+      <td>${banAsesorHtml(r)}</td>
       <td class="mono">${escapar(r.referencia || "—")}</td>
       <td class="hint">${escapar(r.archivo)}${r.item > 1 ? " (" + r.item + ")" : ""}<br>${escapar(r.hora_mensaje || "")}</td>
       <td>${al || "—"}</td>
@@ -6564,8 +6636,14 @@ function usarDeBandeja(id){
   else { const chk = document.getElementById("c-sinfactura"); chk.checked = true; modoSinFactura(true); }
   const as = document.getElementById("c-asesor");
   if(r.asesor && [...as.options].some(o => o.value === r.asesor)) as.value = r.asesor;
+  // Sin asesor en la lectura: se propone el sugerido (por factura, NIT o cliente); la persona lo confirma
+  let sugerido = "";
+  if(!r.asesor && r.asesor_inferido){
+    const op = [...as.options].find(o => o.value && o.value.toUpperCase() === String(r.asesor_inferido.nombre).toUpperCase());
+    if(op && !as.value){ as.value = op.value; sugerido = ` Asesor sugerido por ${r.asesor_inferido.origen}: ${op.value} (confírmalo).`; }
+  }
   const m = document.getElementById("c-msg");
-  m.textContent = `Datos cargados desde la bandeja (foto ${r.archivo}${r.referencia ? ", ref. " + r.referencia : ""}). Revísalos antes de guardar${r.nota ? " — nota de lectura: " + r.nota : ""}.`;
+  m.textContent = `Datos cargados desde la bandeja (foto ${r.archivo}${r.referencia ? ", ref. " + r.referencia : ""}). Revísalos antes de guardar${r.nota ? " — nota de lectura: " + r.nota : ""}.${sugerido}`;
   m.className = "msg ok";
   document.getElementById("form-comprobante").scrollIntoView({ behavior: "smooth", block: "start" });
 }
